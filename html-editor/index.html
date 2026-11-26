@@ -392,18 +392,20 @@ function detectSlides() {
 function applyGroup(best) {
   clearSlideAttrs();
   slides = best.k; slideCls = ''; forceAttr = false;
-  const sh = slides.find(isOn) || best.sh;
+  const sh = slides.find(isShown) || slides.find(isOn) || best.sh;
   slideName = /slide/i.test(best.name + best.k[0].className) ? '슬라이드' : '화면';
   slideDisp = doc.defaultView.getComputedStyle(sh).display;
   slideIdx = slides.indexOf(sh);
   // 클래스 방식 확인: 후보 클래스를 다른 구성원에 옮겨 보고 정말 보이고 숨겨지는지 시험한다 (바로 되돌림)
   const other = slides.find(x => x !== sh);
-  for (const c of [...sh.classList]) {
-    if (slides.filter(x => x.classList.contains(c)).length !== 1) continue;
-    sh.classList.remove(c); other.classList.add(c);
-    const ok = isOn(other) && !isOn(sh);
-    other.classList.remove(c); sh.classList.add(c);
-    if (ok) { slideCls = c; break; }
+  if (other) {
+    for (const c of [...sh.classList]) {
+      if (slides.filter(x => x.classList.contains(c)).length !== 1) continue;
+      sh.classList.remove(c); other.classList.add(c);
+      const ok = (isShown(other) && !isShown(sh)) || (isOn(other) && !isOn(sh));
+      other.classList.remove(c); sh.classList.add(c);
+      if (ok) { slideCls = c; break; }
+    }
   }
   let st = doc.getElementById('hs-slides'); if (!st) { st = doc.createElement('style'); st.id = 'hs-slides'; doc.head.appendChild(st); }
   st.textContent = `[data-hs-off]{display:none!important}[data-hs-on]{display:${slideDisp}!important;visibility:visible!important;opacity:1!important}`;
@@ -455,9 +457,20 @@ function getSlideGroup() {
 const curSlide = () => {
   const all = (slides && slides.length) ? slides : getSlideGroup();
   if (!all || !all.length) return 0;
-  if (typeof slideIdx === 'number' && slideIdx >= 0 && slideIdx < all.length) return slideIdx;
-  const activeIdx = all.findIndex(s => s.classList.contains('active') || s.classList.contains('show') || s.classList.contains('present') || s.hasAttribute('data-hs-on'));
+  // 1. data-hs-on 속성이 있는 슬라이드 우선
+  const onIdx = all.findIndex(s => s.hasAttribute('data-hs-on'));
+  if (onIdx >= 0) return onIdx;
+  // 2. 감지된 slideCls 가 있으면 그것을 가진 슬라이드
+  if (slideCls) {
+    const cIdx = all.findIndex(s => s.classList.contains(slideCls));
+    if (cIdx >= 0) return cIdx;
+  }
+  // 3. active / present / show 등 표준 활성 클래스
+  const activeIdx = all.findIndex(s => s.classList.contains('active') || s.classList.contains('present') || s.classList.contains('show'));
   if (activeIdx >= 0) return activeIdx;
+  // 4. slideIdx 변수 값
+  if (typeof slideIdx === 'number' && slideIdx >= 0 && slideIdx < all.length) return slideIdx;
+  // 5. 화면 중앙에 위치한 슬라이드 (가로 스크롤 덱)
   const win = f.contentWindow;
   if (win) {
     const W = (doc.documentElement.clientWidth || win.innerWidth) / 2;
@@ -707,14 +720,13 @@ function showSlide(i) {
   }
 
   // 3. 클래스 방식 전환 (Reveal.js 및 표준 슬라이드 클래스)
+  const clsToSync = new Set([slideCls, 'active', 'present', 'show', 'on'].filter(Boolean));
   slides.forEach((s, k) => {
-    if (slideCls) s.classList.toggle(slideCls, k === i);
-    s.classList.toggle('present', k === i);
+    clsToSync.forEach(c => s.classList.toggle(c, k === i));
     s.classList.toggle('past', k < i);
     s.classList.toggle('future', k > i);
-    if (s.classList.contains('active')) s.classList.toggle('active', k === i);
-    if (s.classList.contains('show')) s.classList.toggle('show', k === i);
-    if (s.classList.contains('on')) s.classList.toggle('on', k === i);
+    s.classList.toggle('before', k < i);
+    s.setAttribute('aria-hidden', k !== i ? 'true' : 'false');
   });
 
   // 4. 스크롤 덱(가로 스와이프 슬라이드) 이동 (가장 중요!)
@@ -726,7 +738,7 @@ function showSlide(i) {
     }
   } catch {}
 
-  // 5. display:none 기반 슬라이드 처리
+  // 5. 표시/숨김 속성 및 스타일 확실히 보장
   const isScrollDeck = target.parentElement && (target.parentElement.scrollWidth > target.parentElement.clientWidth || (doc.defaultView && doc.defaultView.getComputedStyle(target.parentElement).overflowX !== 'visible'));
   if (!isScrollDeck) {
     slides.forEach((s, k) => {
@@ -737,9 +749,21 @@ function showSlide(i) {
           s.style.display = (slideDisp && slideDisp !== 'none') ? slideDisp : '';
         }
         s.style.visibility = 'visible';
+        s.style.opacity = '1';
+        s.style.pointerEvents = 'auto';
+        s.style.transform = 'none';
+        s.style.filter = 'none';
       } else {
         s.removeAttribute('data-hs-on');
-        s.setAttribute('data-hs-off', '');
+        s.style.pointerEvents = 'none';
+        if (!slideCls) {
+          s.setAttribute('data-hs-off', '');
+        } else {
+          s.removeAttribute('data-hs-off');
+          s.style.opacity = '';
+          s.style.transform = '';
+          s.style.filter = '';
+        }
       }
     });
   } else {
@@ -749,8 +773,17 @@ function showSlide(i) {
     });
   }
 
+  // 6. 앱 자체 fit / scramble 함수 호출
+  if (win && typeof win.fit === 'function') {
+    try { win.fit(target); } catch {}
+  }
+  if (win && typeof win.scramble === 'function') {
+    target.querySelectorAll('.sc').forEach(el => { try { win.scramble(el); } catch {} });
+  }
+
   if (mpause) setTimeout(freezeMotion, 1200);
   upd(); fill();
+  renderTree();
 }
 function hover(el) {
   const H = $('hov'), r = el && el.isConnected ? el.getBoundingClientRect() : null;
@@ -1190,6 +1223,7 @@ function duplicateCurrentSlide() {
   clone.removeAttribute('data-hs-on');
   clone.removeAttribute('data-hs-off');
   if (slideCls) clone.classList.remove(slideCls);
+  ['active', 'present', 'show', 'on'].forEach(c => clone.classList.remove(c));
   addSlide(clone.outerHTML, curEl);
   toast(`${curIdx + 1}번 슬라이드를 복제했어요`);
 }
@@ -1207,8 +1241,8 @@ function deleteCurrentSlide() {
   ch[s].del = true;
   curEl.style.display = 'none';
 
-  const nextIdx = Math.max(0, curIdx - 1);
-  detectSlides();
+  slides = slides.filter(x => x !== curEl);
+  const nextIdx = Math.max(0, Math.min(curIdx, slides.length - 1));
   showSlide(nextIdx);
   renderTree();
   toast(`${curIdx + 1}번째 슬라이드를 삭제했어요 (Ctrl+Z로 되돌릴 수 있어요)`);
